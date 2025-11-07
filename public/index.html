@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smile Detector - ChatGPT Vision</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>😊 Smile Detector</h1>
+            <p class="subtitle">Using ChatGPT Vision API to detect your smile</p>
+        </header>
+
+        <main>
+            <div class="video-section">
+                <div class="video-container">
+                    <video id="webcam" autoplay playsinline></video>
+                    <canvas id="canvas" style="display: none;"></canvas>
+                    <div id="overlay" class="overlay">
+                        <div class="scanning-indicator">
+                            <span class="pulse"></span>
+                            Scanning...
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="camera-selector">
+                    <label for="cameraSelect">📷 Select Camera:</label>
+                    <select id="cameraSelect" class="camera-dropdown">
+                        <option value="">Loading cameras...</option>
+                    </select>
+                </div>
+
+                <div class="controls">
+                    <button id="startBtn" class="btn btn-primary">
+                        <span class="btn-icon">📸</span>
+                        Start Detection
+                    </button>
+                    <button id="stopBtn" class="btn btn-secondary" disabled>
+                        <span class="btn-icon">⏹️</span>
+                        Stop Detection
+                    </button>
+                </div>
+            </div>
+
+            <div class="status-section">
+                <div id="status" class="status-box">
+                    <div class="status-icon">👋</div>
+                    <div class="status-text">Click "Start Detection" to begin</div>
+                </div>
+
+                <div class="info-box">
+                    <h3>📊 Statistics</h3>
+                    <div class="stats">
+                        <div class="stat-item">
+                            <span class="stat-label">Checks:</span>
+                            <span id="checkCount" class="stat-value">0</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Smiles detected:</span>
+                            <span id="smileCount" class="stat-value">0</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Last check:</span>
+                            <span id="lastCheck" class="stat-value">-</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <footer>
+            <p>Powered by Ollama - Local AI Vision Models</p>
+        </footer>
+    </div>
+
+    <!-- Audio element for success sound -->
+    <audio id="successSound" preload="auto">
+        <source src="success.mp3" type="audio/mpeg">
+        <source src="success.ogg" type="audio/ogg">
+    </audio>
+
+    <script src="app.js"></script>
+</body>
+</html>
+
