@@ -3,25 +3,47 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Smile Detector - ChatGPT Vision</title>
+    <title>AI Vision Detector - Powered by Ollama</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <div class="container">
         <header>
-            <h1>😊 Smile Detector</h1>
-            <p class="subtitle">Using ChatGPT Vision API to detect your smile</p>
+            <h1>🔍 AI Vision Detector</h1>
+            <p class="subtitle">Detect anything using AI Vision - just describe what you're looking for</p>
+            <div id="connectionStatus" class="connection-status">
+                <span class="status-dot"></span>
+                <span class="status-text">Checking connection...</span>
+            </div>
         </header>
 
         <main>
             <div class="video-section">
+                <div class="detection-input">
+                    <label for="detectionQuery">🎯 What do you want to detect?</label>
+                    <input 
+                        type="text" 
+                        id="detectionQuery" 
+                        class="detection-input-field" 
+                        placeholder="e.g., detect a dog, detect if water is boiling, detect a free parking spot, detect a person smiling"
+                        value="a person smiling"
+                    >
+                    <div class="examples">
+                        <strong>Examples:</strong>
+                        <button class="example-btn" data-query="a person smiling">😊 Person smiling</button>
+                        <button class="example-btn" data-query="a dog">🐕 Dog</button>
+                        <button class="example-btn" data-query="water boiling">💧 Boiling water</button>
+                        <button class="example-btn" data-query="a free parking spot">🅿️ Parking spot</button>
+                    </div>
+                </div>
+
                 <div class="video-container">
-                    <video id="webcam" autoplay playsinline></video>
+                    <video id="webcam" autoplay playsinline muted></video>
                     <canvas id="canvas" style="display: none;"></canvas>
                     <div id="overlay" class="overlay">
                         <div class="scanning-indicator">
                             <span class="pulse"></span>
-                            Scanning...
+                            Analyzing...
                         </div>
                     </div>
                 </div>
@@ -48,7 +70,15 @@
             <div class="status-section">
                 <div id="status" class="status-box">
                     <div class="status-icon">👋</div>
-                    <div class="status-text">Click "Start Detection" to begin</div>
+                    <div class="status-text">Enter what you want to detect and click "Start Detection"</div>
+                </div>
+
+                <div id="capturedImageSection" class="captured-image-section" style="display: none;">
+                    <h3>📸 Captured Detection</h3>
+                    <div class="captured-image-container">
+                        <img id="capturedImage" alt="Captured frame">
+                        <div class="captured-label" id="capturedLabel"></div>
+                    </div>
                 </div>
 
                 <div class="info-box">
@@ -59,8 +89,8 @@
                             <span id="checkCount" class="stat-value">0</span>
                         </div>
                         <div class="stat-item">
-                            <span class="stat-label">Smiles detected:</span>
-                            <span id="smileCount" class="stat-value">0</span>
+                            <span class="stat-label">Detections:</span>
+                            <span id="detectionCount" class="stat-value">0</span>
                         </div>
                         <div class="stat-item">
                             <span class="stat-label">Last check:</span>

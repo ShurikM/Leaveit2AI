@@ -43,39 +43,52 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-// Main endpoint to analyze image for smile detection
-app.post('/api/analyze-smile', async (req, res) => {
+// Main endpoint to detect anything in an image
+app.post('/api/detect', async (req, res) => {
   try {
-    const { image } = req.body;
+    const { image, query } = req.body;
 
     if (!image) {
       return res.status(400).json({ error: 'No image provided' });
     }
 
-    console.log('Analyzing image for smile using Ollama...');
+    if (!query) {
+      return res.status(400).json({ error: 'No detection query provided' });
+    }
+
+    console.log(`Analyzing image for: "${query}" using Ollama...`);
 
     // Extract base64 data from data URL
     const base64Data = image.replace(/^data:image\/\w+;base64,/, '');
 
-    // Call Ollama API with vision model
+    // Build dynamic prompt with better instructions for accuracy
+    const prompt = `Look at this image carefully. Can you see ${query} in the image? 
+Only answer 'yes' if you clearly see it. Answer 'no' if you don't see it or are uncertain.
+Answer only: yes or no`;
+
+    // Call Ollama API with vision model - BALANCED settings for accuracy
     const response = await axios.post(`${OLLAMA_URL}/api/generate`, {
       model: OLLAMA_MODEL,
-      prompt: "Look at this image carefully. Is the person smiling? Answer with ONLY 'yes' or 'no'. Be generous in your interpretation - even a slight smile counts as yes. Just say yes or no, nothing else.",
+      prompt: prompt,
       images: [base64Data],
       stream: false,
       options: {
-        temperature: 0.1,  // Lower temperature for more consistent yes/no answers
-        num_predict: 10    // Limit tokens to get quick response
+        temperature: 0.1,  // Low but not zero for some flexibility
+        num_predict: 5,    // Allow a few tokens
+        top_k: 10,         // Bit more flexibility
+        top_p: 0.3,        // Moderate sampling
+        num_ctx: 2048      // Good context window
       }
     });
 
     const answer = response.data.response.trim().toLowerCase();
-    const isSmiling = answer.includes('yes');
+    const detected = answer.includes('yes');
 
-    console.log(`Analysis result: ${answer} - Smiling: ${isSmiling}`);
+    console.log(`Analysis result: ${answer} - Detected: ${detected}`);
 
     res.json({
-      isSmiling,
+      detected,
+      query,
       rawResponse: answer,
       model: OLLAMA_MODEL,
       timestamp: new Date().toISOString()

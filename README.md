@@ -1,15 +1,17 @@
-# Smile Detector with Ollama
+# AI Vision Detector with Ollama
 
-A web application that uses your webcam and Ollama's local vision models to detect when you're smiling. When a smile is detected, it plays a success sound announcing "You are smiling!"
+A versatile web application that uses your webcam and Ollama's local vision models to detect **anything you describe**. Want to detect a dog? A person smiling? Boiling water? A free parking spot? Just type what you're looking for and let AI vision do the rest!
 
 ## Features
 
+- 🔍 **Detect Anything** - Describe what you want to detect in natural language
 - 📸 Real-time webcam access and video feed
-- 🤖 Ollama local vision models for smile detection (private & free!)
+- 🤖 Ollama local vision models (private, free, and powerful!)
 - 🎯 Automatic periodic capture and analysis (every 3 seconds)
-- 🔊 Audio feedback when smile detected (with text-to-speech fallback)
-- 📊 Statistics tracking (checks performed, smiles detected)
-- 💅 Beautiful, modern UI with animations
+- 🔊 Audio feedback when detection successful (with text-to-speech)
+- 📊 Statistics tracking (checks performed, successful detections)
+- 💅 Beautiful, modern UI with quick example buttons
+- 🎨 Support for multiple cameras
 
 ## Technology Stack
 
@@ -85,35 +87,52 @@ A web application that uses your webcam and Ollama's local vision models to dete
    Navigate to `http://localhost:3000`
 
 3. **Use the application:**
+   - Enter what you want to detect in the text field (or use quick examples)
    - Click "Start Detection" to begin
    - Allow webcam access when prompted
-   - The app will analyze your face every 3 seconds
-   - Try smiling! 😊
-   - When a smile is detected, you'll hear "You are smiling!"
+   - The app will analyze your video feed every 3 seconds
+   - When your target is detected, you'll hear an announcement and detection stops!
 
 ## How It Works
 
 ### Architecture Flow
 
-1. **Frontend captures video frames:**
+1. **User defines detection target:**
+   - Enter natural language description (e.g., "a dog", "water boiling", "a person smiling")
+   - Use quick example buttons for common detections
+
+2. **Frontend captures video frames:**
    - Uses WebRTC to access your webcam
    - Displays live video feed
    - Every 3 seconds, captures current frame to canvas
    - Converts frame to base64-encoded JPEG
 
-2. **Backend processes requests:**
-   - Receives base64 image from frontend
-   - Forwards to Ollama local API with prompt
+3. **Backend processes requests:**
+   - Receives base64 image and detection query from frontend
+   - Builds dynamic prompt based on user's query
+   - Forwards to Ollama local API
    - Returns analysis result to frontend
 
-3. **AI analysis (runs locally on your Mac):**
+4. **AI analysis (runs locally on your Mac):**
    - Ollama vision model analyzes the image
-   - Answers: "Is the person smiling?"
+   - Answers: "Can you see [user's query] in the image?"
    - Returns "yes" or "no"
 
-4. **User feedback:**
-   - If smiling: plays sound, shows success message, stops detection
-   - If not smiling: continues checking
+5. **User feedback:**
+   - If detected: plays sound, shows success message, stops detection
+   - If not detected: continues checking
+
+## Use Cases
+
+This application can detect virtually anything visible in a webcam feed:
+
+- **Personal**: Detect smiles, hand gestures, posture
+- **Pets**: Detect when your dog/cat appears
+- **Cooking**: Detect boiling water, food readiness
+- **Safety**: Detect smoke, unusual activity
+- **Parking**: Detect available parking spots
+- **Objects**: Detect specific items (phone, keys, packages)
+- **And much more!** The only limit is your imagination
 
 ## API Endpoints
 
@@ -128,23 +147,25 @@ Health check endpoint.
 }
 ```
 
-### `POST /api/analyze-smile`
-Analyzes an image for smile detection.
+### `POST /api/detect`
+Analyzes an image for custom detection based on user's query.
 
 **Request:**
 ```json
 {
-  "image": "data:image/jpeg;base64,..."
+  "image": "data:image/jpeg;base64,...",
+  "query": "a dog"
 }
 ```
 
 **Response:**
 ```json
 {
-  "isSmiling": true,
+  "detected": true,
+  "query": "a dog",
   "rawResponse": "yes",
   "model": "llama3.2-vision:11b",
-  "timestamp": "2025-11-07T10:30:00.000Z"
+  "timestamp": "2025-11-08T10:30:00.000Z"
 }
 ```
 
@@ -163,7 +184,7 @@ const CONFIG = {
 
 ## Adding Custom Success Sound
 
-The app uses text-to-speech by default. To use a custom sound:
+The app uses text-to-speech by default, announcing what was detected. To use a custom sound:
 
 1. Add an audio file named `success.mp3` to the `public/` folder
 2. The app will automatically use it instead of text-to-speech

@@ -1,9 +1,13 @@
 // Configuration
 const CONFIG = {
     API_URL: 'http://localhost:3000/api',
-    CAPTURE_INTERVAL: 3000, // Check every 3 seconds
+    CAPTURE_INTERVAL: 3000, // Check every 3 seconds (give time for analysis)
     VIDEO_WIDTH: 640,
-    VIDEO_HEIGHT: 480
+    VIDEO_HEIGHT: 480,
+    ANALYSIS_WIDTH: 512,  // Good balance of speed and quality
+    ANALYSIS_HEIGHT: 384,
+    HEALTH_CHECK_INTERVAL: 10000, // Check backend health every 10 seconds
+    DEBUG: false // Set to true to see detailed connection/API logs
 };
 
 // State management
@@ -11,11 +15,18 @@ let state = {
     stream: null,
     isDetecting: false,
     intervalId: null,
+    healthCheckIntervalId: null,
     selectedDeviceId: null,
     availableCameras: [],
+    detectionQuery: '',
+    backendConnected: false,
+    currentDetectionController: null, // For aborting in-flight detection requests
+    isAnalyzing: false, // Flag to prevent concurrent requests
+    pendingTimeouts: [], // Track all timeouts to clear them on stop
+    analysisStartTime: null, // Track when analysis starts
     stats: {
         checkCount: 0,
-        smileCount: 0
+        detectionCount: 0
     }
 };
 
@@ -29,35 +40,28 @@ const elements = {
     overlay: document.getElementById('overlay'),
     successSound: document.getElementById('successSound'),
     checkCount: document.getElementById('checkCount'),
-    smileCount: document.getElementById('smileCount'),
+    detectionCount: document.getElementById('detectionCount'),
     lastCheck: document.getElementById('lastCheck'),
-    cameraSelect: document.getElementById('cameraSelect')
+    cameraSelect: document.getElementById('cameraSelect'),
+    detectionQuery: document.getElementById('detectionQuery'),
+    capturedImageSection: document.getElementById('capturedImageSection'),
+    capturedImage: document.getElementById('capturedImage'),
+    capturedLabel: document.getElementById('capturedLabel'),
+    connectionStatus: document.getElementById('connectionStatus')
 };
 
 // Initialize application
 async function init() {
-    console.log('Initializing Smile Detector...');
+    console.log('Initializing AI Vision Detector...');
+    
+    // Initialize detection query from input field
+    state.detectionQuery = elements.detectionQuery.value.trim();
     
     // Check if API is available
-    try {
-        const response = await fetch(`${CONFIG.API_URL}/health`);
-        const data = await response.json();
-        console.log('API Status:', data);
-        
-        // Display Ollama status
-        if (data.ollama) {
-            if (data.ollama.connected && data.ollama.modelAvailable) {
-                console.log(`✅ Ollama connected with model: ${data.ollama.model}`);
-            } else if (data.ollama.connected && !data.ollama.modelAvailable) {
-                updateStatus('⚠️', `Model '${data.ollama.model}' not found. Run: ollama pull ${data.ollama.model}`, 'no-smile');
-            } else {
-                updateStatus('⚠️', 'Ollama not running. Make sure Ollama is installed and running.', 'no-smile');
-            }
-        }
-    } catch (error) {
-        console.error('Cannot connect to API server:', error);
-        updateStatus('❌', 'Cannot connect to server. Make sure the server is running.', 'no-smile');
-    }
+    await checkBackendHealth();
+
+    // Start periodic health checks
+    state.healthCheckIntervalId = setInterval(checkBackendHealth, CONFIG.HEALTH_CHECK_INTERVAL);
 
     // Enumerate available cameras
     await listCameras();
@@ -66,10 +70,109 @@ async function init() {
     elements.startBtn.addEventListener('click', startDetection);
     elements.stopBtn.addEventListener('click', stopDetection);
     elements.cameraSelect.addEventListener('change', handleCameraChange);
+    elements.detectionQuery.addEventListener('input', handleQueryChange);
+    
+    // Add event listeners for example buttons
+    document.querySelectorAll('.example-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            elements.detectionQuery.value = btn.dataset.query;
+            state.detectionQuery = btn.dataset.query;
+        });
+    });
 
     // Setup canvas
     elements.canvas.width = CONFIG.VIDEO_WIDTH;
     elements.canvas.height = CONFIG.VIDEO_HEIGHT;
+}
+
+// Check backend health and update connection status
+async function checkBackendHealth() {
+    try {
+        // Create abort controller for timeout (compatible with all browsers)
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 10000); // Increased to 10 seconds
+        
+        const response = await fetch(`${CONFIG.API_URL}/health`, {
+            method: 'GET',
+            signal: controller.signal
+        });
+        
+        clearTimeout(timeoutId);
+        
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        
+        const data = await response.json();
+        if (CONFIG.DEBUG) console.log('API Status:', data);
+        
+        // Update connection status
+        state.backendConnected = true;
+        updateConnectionStatus('connected');
+        
+        // Display Ollama status
+        if (data.ollama) {
+            if (data.ollama.connected && data.ollama.modelAvailable) {
+                if (CONFIG.DEBUG) console.log(`✅ Ollama connected with model: ${data.ollama.model}`);
+                updateConnectionStatus('connected', `Connected - Model: ${data.ollama.model}`);
+            } else if (data.ollama.connected && !data.ollama.modelAvailable) {
+                updateStatus('⚠️', `Model '${data.ollama.model}' not found. Run: ollama pull ${data.ollama.model}`, 'error');
+                updateConnectionStatus('warning', 'Server OK, but Ollama model missing');
+            } else {
+                updateStatus('⚠️', 'Ollama not running. Make sure Ollama is installed and running.', 'error');
+                updateConnectionStatus('warning', 'Server OK, but Ollama not running');
+            }
+        }
+    } catch (error) {
+        if (CONFIG.DEBUG) console.error('Cannot connect to API server:', error);
+        
+        // Don't show error for aborted requests (happens on timeout)
+        if (error.name === 'AbortError') {
+            if (CONFIG.DEBUG) console.log('Health check timed out');
+        }
+        
+        state.backendConnected = false;
+        updateConnectionStatus('disconnected', 'Backend server not responding');
+        
+        // Only update main status if not currently detecting and not showing a successful detection
+        const statusText = elements.status.textContent || '';
+        if (!state.isDetecting && !statusText.includes('Detected:') && !statusText.includes('Detection stopped')) {
+            updateStatus('❌', 'Cannot connect to server. Make sure the server is running on port 3000.', 'error');
+        }
+    }
+}
+
+// Update connection status indicator
+function updateConnectionStatus(status, message = '') {
+    const statusDot = elements.connectionStatus.querySelector('.status-dot');
+    const statusText = elements.connectionStatus.querySelector('.status-text');
+    
+    // Remove all status classes
+    elements.connectionStatus.classList.remove('connected', 'disconnected', 'warning');
+    
+    // Add appropriate class
+    elements.connectionStatus.classList.add(status);
+    
+    // Update text
+    let displayText = '';
+    switch(status) {
+        case 'connected':
+            displayText = message || 'Backend Connected';
+            break;
+        case 'disconnected':
+            displayText = message || 'Backend Disconnected';
+            break;
+        case 'warning':
+            displayText = message || 'Backend Warning';
+            break;
+    }
+    
+    statusText.textContent = displayText;
+}
+
+// Handle detection query change
+function handleQueryChange(event) {
+    state.detectionQuery = event.target.value.trim();
 }
 
 // List available cameras
@@ -124,7 +227,7 @@ async function listCameras() {
         
         // No cameras found at all
         elements.cameraSelect.innerHTML = '<option value="">No cameras detected</option>';
-        updateStatus('❌', 'No cameras detected. Please connect a webcam and refresh the page.', 'no-smile');
+        updateStatus('❌', 'No cameras detected. Please connect a webcam and refresh the page.', 'error');
         elements.startBtn.disabled = true;
         
     } catch (error) {
@@ -151,6 +254,24 @@ function handleCameraChange(event) {
 // Start webcam and detection
 async function startDetection() {
     try {
+        // Check backend connection first
+        if (!state.backendConnected) {
+            updateStatus('❌', 'Cannot start: Backend server is not running. Please start the server first.', 'error');
+            return;
+        }
+        
+        // Validate detection query
+        if (!state.detectionQuery) {
+            updateStatus('⚠️', 'Please enter what you want to detect first!', 'error');
+            elements.detectionQuery.focus();
+            return;
+        }
+        
+        // Clear and hide captured image from previous detection
+        elements.capturedImageSection.style.display = 'none';
+        elements.capturedImage.src = '';
+        elements.capturedLabel.textContent = '';
+        
         updateStatus('📷', 'Starting webcam...', 'analyzing');
         
         // First, try without specific device ID if none selected
@@ -225,8 +346,11 @@ async function startDetection() {
             console.log('Updated camera list:', videoDevices);
         }
 
-        // Attach stream to video element
+        // Attach stream to video element with low latency settings
         elements.video.srcObject = state.stream;
+        
+        // Configure video for minimal latency
+        elements.video.playsInline = true;
         
         // Wait for video to be ready
         await new Promise((resolve) => {
@@ -245,7 +369,7 @@ async function startDetection() {
         const track = state.stream.getVideoTracks()[0];
         const cameraName = track.label || 'Camera';
         
-        updateStatus('👀', `Webcam active (${cameraName}). Analyzing your face...`, 'analyzing');
+        updateStatus('👀', `Webcam active (${cameraName}). Looking for: ${state.detectionQuery}...`, 'analyzing');
 
         // Start detection loop
         state.intervalId = setInterval(captureAndAnalyze, CONFIG.CAPTURE_INTERVAL);
@@ -269,104 +393,265 @@ async function startDetection() {
             errorMessage += error.message;
         }
         
-        updateStatus('❌', errorMessage, 'no-smile');
+        updateStatus('❌', errorMessage, 'error');
         stopDetection();
     }
 }
 
 // Stop detection and cleanup
 function stopDetection() {
+    if (CONFIG.DEBUG) console.log('🛑 Stopping detection and cleaning up...');
+    
+    // FIRST: Mark as not detecting to prevent new captures
+    state.isDetecting = false;
+    state.isAnalyzing = false;
+    
+    // SECOND: Abort any in-flight detection request
+    if (state.currentDetectionController) {
+        if (CONFIG.DEBUG) console.log('Aborting in-flight detection request');
+        state.currentDetectionController.abort();
+        state.currentDetectionController = null;
+    }
+    
+    // THIRD: Clear ALL pending timeouts
+    if (CONFIG.DEBUG) console.log(`Clearing ${state.pendingTimeouts.length} pending timeouts`);
+    state.pendingTimeouts.forEach(timeoutId => clearTimeout(timeoutId));
+    state.pendingTimeouts = [];
+    
+    // FOURTH: Clear the interval
     if (state.intervalId) {
         clearInterval(state.intervalId);
         state.intervalId = null;
     }
 
+    // FIFTH: Stop the webcam stream
     if (state.stream) {
         state.stream.getTracks().forEach(track => track.stop());
         state.stream = null;
     }
 
     elements.video.srcObject = null;
+    
+    // Reset video and canvas display
+    elements.video.style.display = 'block';
+    elements.canvas.style.display = 'none';
+    
+    // Don't hide the captured image section here - let it stay visible
+    // so user can review it. It will be cleared when they start a new detection.
+    
     elements.startBtn.disabled = false;
     elements.stopBtn.disabled = true;
     elements.cameraSelect.disabled = false;
     elements.overlay.classList.remove('active');
-    state.isDetecting = false;
 
+    console.log('🛑 Detection stopped');
     updateStatus('👋', 'Detection stopped. Click "Start Detection" to try again.', '');
 }
 
 // Capture frame and send to API for analysis
 async function captureAndAnalyze() {
-    if (!state.isDetecting) return;
+    // Double-check we should still be detecting
+    if (!state.isDetecting) {
+        if (CONFIG.DEBUG) console.log('Detection already stopped, skipping capture');
+        return;
+    }
+    
+    // CRITICAL: Skip if still analyzing previous request
+    if (state.isAnalyzing) {
+        if (CONFIG.DEBUG) console.log('⏭️ Still analyzing previous frame, skipping this one');
+        return;
+    }
+    
+    // Mark as analyzing to prevent concurrent requests
+    state.isAnalyzing = true;
 
     try {
         // Show scanning indicator
         elements.overlay.classList.add('active');
 
-        // Capture current video frame
+        // Wait a tiny bit to ensure we get the absolute latest frame from video
+        const waitTimeout = setTimeout(() => {}, 50);
+        state.pendingTimeouts.push(waitTimeout);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        
+        // Double-check again after the delay
+        if (!state.isDetecting) {
+            elements.overlay.classList.remove('active');
+            return;
+        }
+
+        // Capture current video frame at REDUCED size for faster AI processing
         const ctx = elements.canvas.getContext('2d');
-        ctx.drawImage(elements.video, 0, 0, CONFIG.VIDEO_WIDTH, CONFIG.VIDEO_HEIGHT);
+        
+        // Clear canvas first to avoid ghosting
+        ctx.clearRect(0, 0, CONFIG.VIDEO_WIDTH, CONFIG.VIDEO_HEIGHT);
+        
+        // Draw the current video frame at SMALLER size for AI (faster processing)
+        ctx.drawImage(elements.video, 0, 0, CONFIG.ANALYSIS_WIDTH, CONFIG.ANALYSIS_HEIGHT);
 
-        // Convert to base64
+        // Visual feedback: flash the video briefly to show capture moment
+        elements.video.style.opacity = '0.5';
+        const flashTimeout = setTimeout(() => {
+            if (elements.video) {
+                elements.video.style.opacity = '1';
+            }
+        }, 100);
+        state.pendingTimeouts.push(flashTimeout);
+
+        // Convert to base64 with good quality for accuracy
         const imageData = elements.canvas.toDataURL('image/jpeg', 0.8);
-
+        
         // Update stats
         state.stats.checkCount++;
         updateStatsDisplay();
 
-        console.log(`Analyzing frame #${state.stats.checkCount}...`);
+        // Track analysis start time
+        state.analysisStartTime = Date.now();
+        console.log(`📸 Frame #${state.stats.checkCount}: Analyzing for "${state.detectionQuery}"...`);
+
+        // Check again before sending (in case detection was stopped while capturing)
+        if (!state.isDetecting) {
+            elements.overlay.classList.remove('active');
+            state.isAnalyzing = false;
+            return;
+        }
+
+        // Create abort controller for this detection request
+        state.currentDetectionController = new AbortController();
+        const detectionTimeoutId = setTimeout(() => {
+            console.log('⏱️ Analysis timed out (30s)');
+            if (state.currentDetectionController) {
+                state.currentDetectionController.abort();
+                state.currentDetectionController = null;
+            }
+            state.isAnalyzing = false; // Reset analyzing flag on timeout
+        }, 30000); // 30 second timeout for detection
+        
+        state.pendingTimeouts.push(detectionTimeoutId);
 
         // Send to API
-        const response = await fetch(`${CONFIG.API_URL}/analyze-smile`, {
+        const response = await fetch(`${CONFIG.API_URL}/detect`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ image: imageData })
+            body: JSON.stringify({ 
+                image: imageData,
+                query: state.detectionQuery
+            }),
+            signal: state.currentDetectionController.signal
         });
+        
+        clearTimeout(detectionTimeoutId);
+        // Remove from pending timeouts
+        const index = state.pendingTimeouts.indexOf(detectionTimeoutId);
+        if (index > -1) state.pendingTimeouts.splice(index, 1);
+        
+        state.currentDetectionController = null;
 
         if (!response.ok) {
             throw new Error(`API error: ${response.status}`);
         }
 
         const result = await response.json();
-        console.log('Analysis result:', result);
+        
+        // Calculate duration
+        const duration = ((Date.now() - state.analysisStartTime) / 1000).toFixed(1);
+        const completionTime = new Date().toLocaleTimeString();
+        console.log(`✅ Analysis completed at ${completionTime} (${duration}s) - Result: ${result.detected ? 'DETECTED' : 'not found'}`);
+
+        // Check one more time before handling result
+        if (!state.isDetecting) {
+            elements.overlay.classList.remove('active');
+            state.isAnalyzing = false;
+            return;
+        }
 
         // Hide scanning indicator
         elements.overlay.classList.remove('active');
 
         // Handle result
-        if (result.isSmiling) {
-            handleSmileDetected();
+        if (result.detected) {
+            handleDetectionSuccess(result, imageData);
         } else {
-            updateStatus('😐', 'Not smiling yet... Keep trying!', 'no-smile');
+            updateStatus('🔍', `Not detected yet... Looking for: ${state.detectionQuery}`, 'not-detected');
         }
 
     } catch (error) {
         console.error('Error analyzing frame:', error);
         elements.overlay.classList.remove('active');
-        updateStatus('⚠️', `Error: ${error.message}`, 'no-smile');
+        
+        // Clear the controller
+        state.currentDetectionController = null;
+        
+        // If it was aborted, it's because we stopped detection - ignore it
+        if (error.name === 'AbortError') {
+            if (CONFIG.DEBUG) console.log('Detection request was aborted (expected after stop)');
+            state.isAnalyzing = false;
+            return;
+        }
+        
+        // Check if it's a connection error
+        if (error.message.includes('fetch') || error.name === 'TypeError' || error.message.includes('Failed to fetch')) {
+            state.backendConnected = false;
+            updateConnectionStatus('disconnected', 'Backend lost connection');
+            updateStatus('❌', 'Lost connection to server. Detection stopped.', 'error');
+            stopDetection();
+        } else {
+            updateStatus('⚠️', `Error: ${error.message}`, 'error');
+        }
+    } finally {
+        // Always reset analyzing flag when done
+        state.isAnalyzing = false;
     }
 }
 
-// Handle successful smile detection
-function handleSmileDetected() {
-    console.log('Smile detected! 🎉');
+// Handle successful detection
+function handleDetectionSuccess(result, imageData) {
+    console.log('Detection successful! 🎉');
     
-    state.stats.smileCount++;
+    // IMMEDIATELY mark as not detecting to prevent any more captures
+    state.isDetecting = false;
+    
+    // IMMEDIATELY stop the interval to prevent more captures
+    if (state.intervalId) {
+        clearInterval(state.intervalId);
+        state.intervalId = null;
+    }
+    
+    state.stats.detectionCount++;
     updateStatsDisplay();
+    
+    // Pause the video to freeze on the detected frame
+    elements.video.pause();
+    
+    // Draw the detected frame onto the canvas and make it visible
+    const ctx = elements.canvas.getContext('2d');
+    ctx.drawImage(elements.video, 0, 0, CONFIG.VIDEO_WIDTH, CONFIG.VIDEO_HEIGHT);
+    
+    // Hide the video, show the canvas with the frozen frame
+    elements.video.style.display = 'none';
+    elements.canvas.style.display = 'block';
+    elements.canvas.style.width = '100%';
+    elements.canvas.style.height = 'auto';
+    elements.canvas.style.borderRadius = '15px';
+    
+    // Hide the overlay
+    elements.overlay.classList.remove('active');
+    
+    // Also display in the captured image section
+    elements.capturedImage.src = imageData;
+    elements.capturedLabel.textContent = `✅ Detected: ${state.detectionQuery}`;
+    elements.capturedImageSection.style.display = 'block';
 
     // Update status
-    updateStatus('🎉', 'You are smiling! Great job!', 'success');
+    updateStatus('✅', `Detected: ${state.detectionQuery}! Detection stopped.`, 'success');
 
-    // Play success sound
+    // Play success sound or speak
     playSuccessSound();
 
-    // Stop detection
-    setTimeout(() => {
-        stopDetection();
-    }, 2000);
+    // Stop detection and cleanup immediately (not after 3 seconds)
+    stopDetection();
 }
 
 // Play success sound (with fallback if audio file doesn't exist)
@@ -374,7 +659,7 @@ function playSuccessSound() {
     // Try to play the audio file
     elements.successSound.play().catch(() => {
         // If audio file doesn't exist, use Speech Synthesis API
-        speakText('You are smiling!');
+        speakText(`Detected: ${state.detectionQuery}`);
     });
 }
 
@@ -403,7 +688,7 @@ function updateStatus(icon, text, className) {
 // Update statistics display
 function updateStatsDisplay() {
     elements.checkCount.textContent = state.stats.checkCount;
-    elements.smileCount.textContent = state.stats.smileCount;
+    elements.detectionCount.textContent = state.stats.detectionCount;
     elements.lastCheck.textContent = new Date().toLocaleTimeString();
 }
 
