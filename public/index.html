@@ -25,16 +25,21 @@
                         type="text" 
                         id="detectionQuery" 
                         class="detection-input-field" 
-                        placeholder="e.g., detect a dog, detect if water is boiling, detect a free parking spot, detect a person smiling"
+                        placeholder="e.g., 'I am smiling and holding my keys' or 'a remote, phone, keys'"
                         value="a person smiling"
                     >
                     <div class="examples">
                         <strong>Examples:</strong>
-                        <button class="example-btn" data-query="a person smiling">😊 Person smiling</button>
-                        <button class="example-btn" data-query="a dog">🐕 Dog</button>
-                        <button class="example-btn" data-query="water boiling">💧 Boiling water</button>
-                        <button class="example-btn" data-query="a free parking spot">🅿️ Parking spot</button>
+                        <button class="example-btn" data-query="a person smiling">😊 Single</button>
+                        <button class="example-btn" data-query="I am smiling and holding my phone">😊📱 Natural</button>
+                        <button class="example-btn" data-query="a remote, phone, keys">🔍 List</button>
                     </div>
+                    <div class="task-hint">💡 Tip: Use natural language ("I am X and holding Y") or commas ("X, Y, Z")</div>
+                </div>
+                
+                <div id="taskList" class="task-list" style="display: none;">
+                    <h3>📋 Detection Tasks</h3>
+                    <div id="tasks"></div>
                 </div>
 
                 <div class="video-container">

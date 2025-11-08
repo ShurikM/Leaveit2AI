@@ -19,6 +19,7 @@ let state = {
     selectedDeviceId: null,
     availableCameras: [],
     detectionQuery: '',
+    detectionTasks: [], // Array of {id, query, status: 'pending'|'detected', detectedAt}
     backendConnected: false,
     currentDetectionController: null, // For aborting in-flight detection requests
     isAnalyzing: false, // Flag to prevent concurrent requests
@@ -47,7 +48,9 @@ const elements = {
     capturedImageSection: document.getElementById('capturedImageSection'),
     capturedImage: document.getElementById('capturedImage'),
     capturedLabel: document.getElementById('capturedLabel'),
-    connectionStatus: document.getElementById('connectionStatus')
+    connectionStatus: document.getElementById('connectionStatus'),
+    taskList: document.getElementById('taskList'),
+    tasks: document.getElementById('tasks')
 };
 
 // Initialize application
@@ -251,6 +254,109 @@ function handleCameraChange(event) {
     }
 }
 
+// Parse detection query into tasks
+function parseDetectionTasks(query) {
+    const rawQuery = query.trim();
+    let taskStrings = [];
+    
+    // Strategy 1: If there are commas, split by commas (explicit multi-task)
+    if (rawQuery.includes(',')) {
+        taskStrings = rawQuery.split(',')
+            .map(t => t.trim())
+            .filter(t => t.length > 0);
+    }
+    // Strategy 2: If there's " and " (with spaces), try to intelligently split
+    else if (rawQuery.includes(' and ')) {
+        // Extract tasks from natural language like "i am smiling and holding a remote control"
+        // Pattern: "action1 and action2" or "object1 and object2"
+        
+        // Try to identify task boundaries around "and"
+        const parts = rawQuery.split(' and ');
+        
+        // Smart parsing: look for patterns
+        if (parts.length === 2) {
+            const [part1, part2] = parts;
+            
+            // Pattern: "I am X and Y" → ["X", "Y"]
+            const iaMatch1 = part1.match(/(?:i am|i'm)\s+(.+)/i);
+            const iaMatch2 = part2.match(/(?:i am|i'm)\s+(.+)/i);
+            
+            if (iaMatch1 && iaMatch2) {
+                taskStrings = [iaMatch1[1].trim(), iaMatch2[1].trim()];
+            }
+            // Pattern: "I am X and [doing/holding] Y" → ["X", "Y"] 
+            else if (iaMatch1) {
+                const verb2Match = part2.match(/^(?:holding|doing|showing|wearing|using|with|have|has)\s+(.+)/i);
+                if (verb2Match) {
+                    taskStrings = [iaMatch1[1].trim(), verb2Match[1].trim()];
+                } else {
+                    // Just use the full second part
+                    taskStrings = [iaMatch1[1].trim(), part2.trim()];
+                }
+            }
+            // Pattern: "a X and a Y" or "X and Y"
+            else {
+                taskStrings = [part1.trim(), part2.trim()];
+            }
+        } else {
+            // Multiple "and"s - just split on "and"
+            taskStrings = parts.map(p => p.trim()).filter(p => p.length > 0);
+        }
+    }
+    // Strategy 3: Single task
+    else {
+        taskStrings = [rawQuery];
+    }
+    
+    // Clean up and normalize task strings
+    taskStrings = taskStrings.map(task => {
+        // Remove "I am" prefix if present
+        task = task.replace(/^(?:i am|i'm)\s+/i, '');
+        // Remove "holding/showing/with" prefix for objects
+        task = task.replace(/^(?:holding|showing|with|have|has)\s+/i, '');
+        // Ensure proper article for objects
+        if (!task.match(/^(?:a|an|the|my|your|his|her)\s+/i) && 
+            !task.match(/^(?:smiling|laughing|sitting|standing|running|walking)/i)) {
+            // It's probably an object without an article
+            task = 'a ' + task;
+        }
+        return task;
+    });
+    
+    console.log(`Parsed "${rawQuery}" into ${taskStrings.length} task(s):`, taskStrings);
+    
+    const tasks = taskStrings
+        .filter(t => t.length > 0)
+        .map((task, index) => ({
+            id: `task-${Date.now()}-${index}`,
+            query: task,
+            status: 'pending',
+            detectedAt: null
+        }));
+    
+    return tasks;
+}
+
+// Update task list UI
+function updateTaskListUI() {
+    if (state.detectionTasks.length === 0) {
+        elements.taskList.style.display = 'none';
+        return;
+    }
+    
+    elements.taskList.style.display = 'block';
+    elements.tasks.innerHTML = state.detectionTasks.map(task => {
+        const icon = task.status === 'detected' ? '✅' : '⏳';
+        const className = task.status === 'detected' ? 'task-completed' : 'task-pending';
+        const timeInfo = task.detectedAt ? ` (${task.detectedAt})` : '';
+        return `<div class="task-item ${className}">
+            <span class="task-icon">${icon}</span>
+            <span class="task-text">${task.query}</span>
+            <span class="task-time">${timeInfo}</span>
+        </div>`;
+    }).join('');
+}
+
 // Start webcam and detection
 async function startDetection() {
     try {
@@ -267,12 +373,24 @@ async function startDetection() {
             return;
         }
         
+        // Parse tasks
+        state.detectionTasks = parseDetectionTasks(state.detectionQuery);
+        if (state.detectionTasks.length === 0) {
+            updateStatus('⚠️', 'Please enter at least one item to detect!', 'error');
+            return;
+        }
+        
+        // Show task list
+        updateTaskListUI();
+        
         // Clear and hide captured image from previous detection
         elements.capturedImageSection.style.display = 'none';
         elements.capturedImage.src = '';
         elements.capturedLabel.textContent = '';
         
-        updateStatus('📷', 'Starting webcam...', 'analyzing');
+        const taskCount = state.detectionTasks.length;
+        const taskText = taskCount === 1 ? '1 task' : `${taskCount} tasks`;
+        updateStatus('📷', `Starting webcam for ${taskText}...`, 'analyzing');
         
         // First, try without specific device ID if none selected
         let constraints;
@@ -369,7 +487,8 @@ async function startDetection() {
         const track = state.stream.getVideoTracks()[0];
         const cameraName = track.label || 'Camera';
         
-        updateStatus('👀', `Webcam active (${cameraName}). Looking for: ${state.detectionQuery}...`, 'analyzing');
+        const pendingCount = state.detectionTasks.filter(t => t.status === 'pending').length;
+        updateStatus('👀', `Webcam active. Monitoring ${pendingCount} task(s)...`, 'analyzing');
 
         // Start detection loop
         state.intervalId = setInterval(captureAndAnalyze, CONFIG.CAPTURE_INTERVAL);
@@ -505,9 +624,19 @@ async function captureAndAnalyze() {
         state.stats.checkCount++;
         updateStatsDisplay();
 
+        // Get pending tasks
+        const pendingTasks = state.detectionTasks.filter(t => t.status === 'pending');
+        if (pendingTasks.length === 0) {
+            // All tasks completed!
+            console.log('✨ All tasks completed!');
+            handleAllTasksCompleted();
+            return;
+        }
+        
         // Track analysis start time
         state.analysisStartTime = Date.now();
-        console.log(`📸 Frame #${state.stats.checkCount}: Analyzing for "${state.detectionQuery}"...`);
+        const taskQueries = pendingTasks.map(t => t.query).join(', ');
+        console.log(`📸 Frame #${state.stats.checkCount}: Looking for ${pendingTasks.length} item(s)...`);
 
         // Check again before sending (in case detection was stopped while capturing)
         if (!state.isDetecting) {
@@ -529,15 +658,15 @@ async function captureAndAnalyze() {
         
         state.pendingTimeouts.push(detectionTimeoutId);
 
-        // Send to API
-        const response = await fetch(`${CONFIG.API_URL}/detect`, {
+        // Send to API with all pending tasks
+        const response = await fetch(`${CONFIG.API_URL}/detect-multi`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({ 
                 image: imageData,
-                query: state.detectionQuery
+                tasks: pendingTasks.map(t => ({ id: t.id, query: t.query }))
             }),
             signal: state.currentDetectionController.signal
         });
@@ -558,7 +687,40 @@ async function captureAndAnalyze() {
         // Calculate duration
         const duration = ((Date.now() - state.analysisStartTime) / 1000).toFixed(1);
         const completionTime = new Date().toLocaleTimeString();
-        console.log(`✅ Analysis completed at ${completionTime} (${duration}s) - Result: ${result.detected ? 'DETECTED' : 'not found'}`);
+        
+        // Handle results for each task
+        let detectedCount = 0;
+        result.results.forEach(taskResult => {
+            if (taskResult.detected) {
+                // Mark task as detected
+                const task = state.detectionTasks.find(t => t.id === taskResult.id);
+                if (task && task.status === 'pending') {
+                    task.status = 'detected';
+                    task.detectedAt = new Date().toLocaleTimeString();
+                    detectedCount++;
+                    console.log(`✅ DETECTED: "${task.query}" at ${task.detectedAt} (${duration}s)`);
+                }
+            }
+        });
+        
+        // Update UI
+        updateTaskListUI();
+        
+        if (detectedCount > 0) {
+            // Play sound for detection
+            playSuccessSound();
+        }
+        
+        // Check if all tasks are complete
+        const pendingCount = state.detectionTasks.filter(t => t.status === 'pending').length;
+        
+        if (pendingCount === 0) {
+            // All tasks completed!
+            handleAllTasksCompleted(imageData);
+        } else {
+            console.log(`⏳ ${pendingCount} task(s) remaining (${duration}s)`);
+            updateStatus('🔍', `Monitoring: ${pendingCount} task(s) remaining...`, 'analyzing');
+        }
 
         // Check one more time before handling result
         if (!state.isDetecting) {
@@ -569,13 +731,6 @@ async function captureAndAnalyze() {
 
         // Hide scanning indicator
         elements.overlay.classList.remove('active');
-
-        // Handle result
-        if (result.detected) {
-            handleDetectionSuccess(result, imageData);
-        } else {
-            updateStatus('🔍', `Not detected yet... Looking for: ${state.detectionQuery}`, 'not-detected');
-        }
 
     } catch (error) {
         console.error('Error analyzing frame:', error);
@@ -606,9 +761,9 @@ async function captureAndAnalyze() {
     }
 }
 
-// Handle successful detection
-function handleDetectionSuccess(result, imageData) {
-    console.log('Detection successful! 🎉');
+// Handle all tasks completed
+function handleAllTasksCompleted(imageData) {
+    console.log('🎉 All tasks completed!');
     
     // IMMEDIATELY mark as not detecting to prevent any more captures
     state.isDetecting = false;
@@ -619,7 +774,8 @@ function handleDetectionSuccess(result, imageData) {
         state.intervalId = null;
     }
     
-    state.stats.detectionCount++;
+    const completedCount = state.detectionTasks.length;
+    state.stats.detectionCount += completedCount;
     updateStatsDisplay();
     
     // Pause the video to freeze on the detected frame
@@ -639,18 +795,22 @@ function handleDetectionSuccess(result, imageData) {
     // Hide the overlay
     elements.overlay.classList.remove('active');
     
-    // Also display in the captured image section
-    elements.capturedImage.src = imageData;
-    elements.capturedLabel.textContent = `✅ Detected: ${state.detectionQuery}`;
-    elements.capturedImageSection.style.display = 'block';
+    // Display in the captured image section
+    if (imageData) {
+        elements.capturedImage.src = imageData;
+        const taskList = state.detectionTasks.map(t => t.query).join(', ');
+        elements.capturedLabel.textContent = `✅ All detected: ${taskList}`;
+        elements.capturedImageSection.style.display = 'block';
+    }
 
     // Update status
-    updateStatus('✅', `Detected: ${state.detectionQuery}! Detection stopped.`, 'success');
+    const taskText = completedCount === 1 ? '1 task' : `${completedCount} tasks`;
+    updateStatus('🎉', `Success! All ${taskText} detected!`, 'success');
 
     // Play success sound or speak
     playSuccessSound();
 
-    // Stop detection and cleanup immediately (not after 3 seconds)
+    // Stop detection and cleanup immediately
     stopDetection();
 }
 
@@ -659,7 +819,14 @@ function playSuccessSound() {
     // Try to play the audio file
     elements.successSound.play().catch(() => {
         // If audio file doesn't exist, use Speech Synthesis API
-        speakText(`Detected: ${state.detectionQuery}`);
+        const completedTasks = state.detectionTasks.filter(t => t.status === 'detected');
+        let message;
+        if (completedTasks.length === 1) {
+            message = `Detected: ${completedTasks[0].query}`;
+        } else {
+            message = `Detected ${completedTasks.length} items`;
+        }
+        speakText(message);
     });
 }
 

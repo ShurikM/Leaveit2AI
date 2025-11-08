@@ -43,7 +43,145 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-// Main endpoint to detect anything in an image
+// Multi-task detection endpoint - optimized with single Ollama request
+app.post('/api/detect-multi', async (req, res) => {
+  try {
+    const { image, tasks } = req.body;
+
+    if (!image || !tasks || !Array.isArray(tasks) || tasks.length === 0) {
+      return res.status(400).json({ 
+        error: 'Image data and tasks array are required',
+        detected: false
+      });
+    }
+
+    // Extract base64 data
+    const base64Data = image.replace(/^data:image\/\w+;base64,/, '');
+
+    const taskCount = tasks.length;
+    const taskList = tasks.map(t => t.query).join(', ');
+    console.log(`Analyzing image for ${taskCount} task(s): ${taskList}`);
+
+    // Build a single prompt that asks about ALL items at once
+    let prompt;
+    if (taskCount === 1) {
+      prompt = `Look at this image carefully. Can you see ${tasks[0].query} in the image? 
+Only answer 'yes' if you clearly see it. Answer 'no' if you don't see it or are uncertain.
+Answer only: yes or no`;
+    } else {
+      // Multiple tasks - ask about all of them in one prompt
+      const itemList = tasks.map((t, i) => `${i + 1}. ${t.query}`).join('\n');
+      prompt = `Look at this image carefully. I'm looking for these items:
+${itemList}
+
+For each item, tell me if you can clearly see it in the image.
+Answer in this format (one line per item):
+1. yes/no
+2. yes/no
+${tasks.length > 2 ? '3. yes/no\n' : ''}${tasks.length > 3 ? '...\n' : ''}
+Only answer 'yes' if you clearly see that specific item. Answer 'no' if you don't see it or are uncertain.`;
+    }
+
+    try {
+      const response = await axios.post(`${OLLAMA_URL}/api/generate`, {
+        model: OLLAMA_MODEL,
+        prompt: prompt,
+        images: [base64Data],
+        stream: false,
+        options: {
+          temperature: 0.1,
+          num_predict: taskCount * 3 + 10,  // Allow ~3 tokens per task
+          top_k: 10,
+          top_p: 0.3,
+          num_ctx: 2048
+        }
+      });
+
+      const answer = response.data.response.toLowerCase().trim();
+      console.log(`Ollama response: "${answer}"`);
+
+      // Parse response
+      const results = [];
+      
+      if (taskCount === 1) {
+        // Single task
+        const detected = answer.includes('yes');
+        console.log(`  "${tasks[0].query}": ${detected ? '✅ DETECTED' : '❌ not found'}`);
+        results.push({
+          id: tasks[0].id,
+          query: tasks[0].query,
+          detected,
+          rawResponse: answer
+        });
+      } else {
+        // Multiple tasks - parse line by line
+        const lines = answer.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+        
+        tasks.forEach((task, index) => {
+          // Look for line starting with number (e.g., "1. yes" or "1. no")
+          const linePattern = new RegExp(`^${index + 1}[.:\\s)]\\s*(yes|no)`, 'i');
+          let detected = false;
+          
+          for (const line of lines) {
+            const match = line.match(linePattern);
+            if (match) {
+              detected = match[1].toLowerCase() === 'yes';
+              break;
+            }
+          }
+          
+          // Fallback: check if the answer contains "yes" near the task query
+          if (!detected && lines.some(l => l.includes(task.query.toLowerCase()) && l.includes('yes'))) {
+            detected = true;
+          }
+          
+          console.log(`  "${task.query}": ${detected ? '✅ DETECTED' : '❌ not found'}`);
+          
+          results.push({
+            id: task.id,
+            query: task.query,
+            detected,
+            rawResponse: answer
+          });
+        });
+      }
+
+      res.json({
+        results,
+        model: OLLAMA_MODEL,
+        timestamp: new Date().toISOString()
+      });
+
+    } catch (error) {
+      console.error(`Error calling Ollama:`, error.message);
+      
+      // Return all tasks as not detected on error
+      const results = tasks.map(task => ({
+        id: task.id,
+        query: task.query,
+        detected: false,
+        error: error.message
+      }));
+      
+      res.json({
+        results,
+        model: OLLAMA_MODEL,
+        timestamp: new Date().toISOString(),
+        error: error.message
+      });
+    }
+
+  } catch (error) {
+    console.error('Error in multi-task detection:', error);
+    res.status(500).json({ 
+      error: 'Internal server error',
+      message: error.message,
+      results: []
+    });
+  }
+});
+
+// Main endpoint to detect anything in an image (single task - backward compatibility)
 app.post('/api/detect', async (req, res) => {
   try {
     const { image, query } = req.body;
